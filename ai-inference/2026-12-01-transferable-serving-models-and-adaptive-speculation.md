@@ -134,11 +134,9 @@ The general technique is **speculative state reuse with eventual exact repair**.
 
 A viable implementation needs a latency inequality:
 
-[
-T_{exact prefill} leq K 	imes T_{optimistic decode}
-]
+`exact_prefill_time <= K * optimistic_decode_time`
 
-where the optimistic window of (K) tokens must be long enough to hide the slowed concurrent prefill. If not, the request stalls before exact state is ready.
+where the optimistic window of K tokens must be long enough to hide the slowed concurrent prefill. If not, the request stalls before exact state is ready.
 
 For EPYC, measure:
 
