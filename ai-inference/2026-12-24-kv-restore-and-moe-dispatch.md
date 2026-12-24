@@ -1,0 +1,17 @@
+# AI inference systems briefing — December 24, 2026
+
+**What changed since December 23:** I didn’t verify a new CPU-kernel breakthrough in the intervening window. Two recent items not covered in the previous briefing are worth adding: a llama.cpp preview that dispatches MoE kernels using estimated expert occupancy, and a preprint that isolates why host-resident KV restores can stall inference even when copies are asynchronous. The first is a narrow backend improvement; the second is the higher-priority read for production serving.
+
+## 1. llama.cpp: model shape now informs the Vulkan MoE kernel choice
+
+The December 22 [b13628 preview](https://github.com/ggml-org/llama.cpp/releases/tag/b13628) extends the indexed matrix-vector path on Vulkan devices without cooperative matrix 2. It retains the existing path for up to eight tokens and, above that, considers whether `tokens × experts_per_token ≤ 2 × total_experts`, subject to a 64-token cap (32 on NVIDIA). The [implementation PR](https://github.com/ggml-org/llama.cpp/pull/27332) is worth reading for the dispatch logic, not as evidence of a CPU speedup.
+
+**Why it matters:** Yesterday’s Ergo work used the union of nonzero *channels within an expert* to decide which weights to read. This change tackles a separate axis: how many *tokens land on each expert* and whether they offer enough weight reuse to justify a matrix-oriented kernel. The formula estimates mean routes per expert; it cannot see skew. On EPYC, replay routing histograms at fixed total batch size and compare a packed matvec path with grouped GEMM. Bucket by actual tokens per expert, quantization layout, and socket locality. Include grouping overhead and p99 step time; a few hot experts can dominate the step even when the mean predicts a matvec win.
+
+## 2. Perry: asynchronous KV restore still needs traffic isolation
+
+In [Reducing KV Cache Restoration Stalls in LLM Serving](https://arxiv.org/abs/2612.29939), submitted December 18, Choi et al. identify three sources of interference: CPU overhead from submitting many small copies, head-of-line blocking on the DMA engine, and GPU contention between restore and inference work. Perry separates latency-sensitive input transfers from bulk KV restores, coalesces small transfers into larger DMA operations, then scatters the data on the GPU. The authors report 15–96% lower **mean** time to first token versus the evaluated alternatives and up to 95% utilization of available PCIe bandwidth. Those are preprint results, not a demonstrated p99 improvement or a guarantee on another topology.
+
+**Why it matters:** ZipBack, covered earlier, targets how many bytes have to move. Perry targets when they move and what they block. On a multi-socket host, test those levers separately: hold the logical restored pages fixed, control the NUMA placement of pinned buffers relative to the GPU’s PCIe root, and sweep transfer chunk size and in-flight depth. Trace host submission time, DMA queue wait, GPU scatter time, and p99 TTFT for unrelated short requests mixed into the workload. If link utilization rises but short-request TTFT worsens, add a bulk-transfer budget before increasing copy concurrency.
+
+**Read first:** Perry for a KV-offload or disaggregation design review; the llama.cpp PR for a concrete example of replacing a global batch cutoff with model-aware dispatch. Neither warrants changing a production CPU default without a trace-driven crossover test.
